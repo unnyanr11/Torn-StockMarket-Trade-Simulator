@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Torn Trade Simulator</title>
+  <link rel="stylesheet" href="/dashboard.css">
+  <script src="/dashboard.js" defer></script>
+</head>
+<body>
+<main>
+  <header class="page-header">
+    <div>
+      <h1>Torn Trade Simulator</h1>
+      <p id="status" role="status">Loading paper-trading data…</p>
+    </div>
+    <div class="balance"><span>Paper cash</span><strong id="balance">—</strong></div>
+  </header>
+
+  <div class="toolbar">
+    <label>Trading date <select id="date" aria-describedby="timezone"></select></label>
+    <span id="timezone">UTC</span>
+    <div class="downloads" id="downloads">
+      <a id="chart-csv" hidden>Download chart CSV</a>
+      <a id="csv" hidden>Download trades CSV</a>
+      <div id="reports"></div>
+    </div>
+  </div>
+
+  <section class="card market" aria-label="Stock chart">
+    <div class="stock-header">
+      <div>
+        <label class="stock-picker">Stock <select id="stock"></select></label>
+        <div class="quote"><strong id="price">—</strong> <span id="change"></span></div>
+      </div>
+      <dl id="signals" class="signals"></dl>
+    </div>
+    <div class="chart" id="chart">
+      <svg id="plot" role="group" aria-label="Stock price and trading markers"></svg>
+      <p id="empty-chart">Waiting for price history.</p>
+    </div>
+    <p class="chart-caption" id="marker-detail" aria-live="polite"></p>
+    <ul class="legend" aria-label="Chart marker legend">
+      <li class="buy">▲ Buy fill</li><li class="sell">▼ Sell fill</li>
+      <li class="buy">△ Buy signal</li><li class="sell">▽ Sell signal</li>
+      <li class="dip">◆ Dip</li><li class="recovery">◆ Recovering dip</li>
+    </ul>
+  </section>
+
+  <section class="card activity" aria-labelledby="activity-title">
+    <div class="activity-heading"><h2 id="activity-title">Trade log</h2><span id="count"></span></div>
+    <ol id="trades"></ol>
+    <p class="empty-log" id="empty-log">No paper trades recorded for this date.</p>
+  </section>
+</main>
+</body>
+</html>

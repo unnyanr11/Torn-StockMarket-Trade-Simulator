@@ -1,0 +1,99 @@
+:root {
+  color-scheme: light;
+  --ink: #1c2435;
+  --muted: #5b687b;
+  --line: #dce4ef;
+  --blue: #3e64df;
+  --buy: #09754d;
+  --sell: #a8273e;
+  --dip: #916018;
+  --recovery: #7951ad;
+  font-family: "Inter", "Segoe UI", sans-serif;
+  color: var(--ink);
+  background: #f1f5fb;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; }
+main { width: min(1100px, calc(100% - 36px)); margin: 0 auto; padding: 36px 0; }
+.page-header, .toolbar, .stock-header, .activity-heading, .trade {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.page-header { gap: 16px; margin-bottom: 22px; }
+h1, h2, p { margin: 0; }
+h1 { font-size: clamp(1.55rem, 4vw, 2.15rem); letter-spacing: -.045em; }
+h2 { font-size: 1.17rem; letter-spacing: -.02em; }
+#status { margin-top: 6px; }
+#status, #timezone, #count, .chart-caption, .empty-log, .trade-meta { color: var(--muted); font-size: .85rem; }
+.balance { min-width: max-content; text-align: right; }
+.balance span { display: block; font-size: .8rem; color: var(--muted); }
+.balance strong { display: block; margin-top: 4px; font-size: 1.22rem; font-variant-numeric: tabular-nums; }
+.toolbar { justify-content: flex-start; flex-wrap: wrap; gap: 10px; padding-bottom: 13px; }
+label { font-size: .82rem; font-weight: 650; color: var(--muted); }
+select, .downloads a {
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--ink);
+  background: white;
+  font: inherit;
+}
+select { margin-left: 5px; }
+.downloads, #reports { display: flex; gap: 8px; flex-wrap: wrap; }
+.downloads { margin-left: auto; }
+.downloads a { font-size: .82rem; text-decoration: none; color: #294caf; font-weight: 650; display: inline-flex; align-items: center; }
+.downloads a:hover { border-color: var(--blue); }
+.card { background: #fff; border: 1px solid var(--line); border-radius: 13px; box-shadow: 0 2px 8px #24355808; }
+.market { padding: 18px 20px 13px; }
+.stock-header { gap: 12px; align-items: flex-start; }
+.stock-picker select { font-weight: 700; }
+.quote { margin-top: 8px; font-variant-numeric: tabular-nums; }
+.quote strong { font-size: 1.4rem; }
+.quote span { margin-left: 5px; font-size: .86rem; font-weight: 650; }
+.signals { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px 16px; margin: 3px 0 0; }
+.signals div { min-width: max-content; }
+.signals dt { color: var(--muted); font-size: .74rem; }
+.signals dd { margin: 4px 0 0; font-size: .86rem; font-weight: 700; }
+.buy { color: var(--buy); }
+.sell { color: var(--sell); }
+.dip { color: var(--dip); }
+.recovery { color: var(--recovery); }
+.chart { position: relative; height: 300px; margin-top: 12px; }
+.chart svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.grid { stroke: #e3eaf3; stroke-width: 1; }
+.axis { fill: var(--muted); font-size: 11px; }
+.price-line { fill: none; stroke: var(--blue); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.price-point { fill: var(--blue); }
+.marker { color: var(--blue); cursor: pointer; }
+.marker.buy { color: var(--buy); }
+.marker.sell { color: var(--sell); }
+.marker.dip { color: var(--dip); }
+.marker.recovery { color: var(--recovery); }
+.marker path { fill: currentColor; stroke: white; stroke-width: 1; }
+.marker.signal path { fill: white; stroke: currentColor; stroke-width: 1.8; }
+.marker:focus { outline: 2px solid var(--blue); outline-offset: 3px; }
+#empty-chart { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); text-align: center; }
+.chart-caption { min-height: 1.3em; }
+.legend { display: flex; flex-wrap: wrap; gap: 7px 15px; padding: 0; margin: 6px 0 0; list-style: none; font-size: .75rem; font-weight: 650; }
+.activity { margin-top: 15px; }
+.activity-heading { padding: 16px 20px; gap: 12px; }
+#trades { padding: 0; margin: 0; list-style: none; }
+.trade { padding: 12px 20px; gap: 12px; border-top: 1px solid var(--line); align-items: flex-start; }
+.trade-message { font-size: .94rem; font-weight: 700; }
+.trade-meta { margin-top: 4px; line-height: 1.45; }
+.trade time { min-width: max-content; color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
+.empty-log { padding: 0 20px 18px; }
+@media (max-width: 620px) {
+  main { width: calc(100% - 24px); padding: 20px 0; }
+  .market { padding: 13px 12px; }
+  .chart { height: 240px; }
+  .stock-header { flex-wrap: wrap; }
+  .signals { justify-content: flex-start; }
+  .page-header { align-items: flex-start; }
+  .balance strong { font-size: .98rem; }
+  .downloads { flex-basis: 100%; margin-left: 0; }
+  .activity-heading, .trade { padding-inline: 12px; }
+}

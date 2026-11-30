@@ -44,6 +44,8 @@ create table if not exists fills (
     shares integer not null, fee text not null, pnl text, cash text not null,
     source text not null, reason text not null
 );
+create index if not exists fills_at on fills(at);
+create index if not exists fills_stock_side on fills(stock,side,id);
 create table if not exists forecasts (
     source text not null, stock integer not null, version text not null,
     seen integer not null, target integer not null, week text, action text not null,
@@ -57,6 +59,12 @@ create table if not exists polls (
     helper integer not null, long integer not null, errors text not null
 );
 create table if not exists reports (ending integer primary key, archive blob not null);
+create table if not exists chart_ticks (
+    stock integer not null, at integer not null, quote_at integer not null,
+    price text not null, helper text, short_ml text, long_ml text, dip text,
+    primary key(stock,at)
+);
+create table if not exists chart_days (day text primary key);
 """
 
 
@@ -101,6 +109,7 @@ class Simulator:
                 return
             self.make_due_reports(now)
             fresh = {}
+            evidence = {}
             for quote in quotes:
                 stock, at = quote["stock_id"], quote["at"]
                 price = price_of(quote["price"])
@@ -113,9 +122,11 @@ class Simulator:
                 canonical = self.db.execute("select at,price from marks where stock=?", (stock,)).fetchone()
                 if result.rowcount or (canonical["at"] == at and Decimal(canonical["price"]) == price):
                     fresh[stock] = (at, price)
+                    evidence[stock] = quote
 
             self.fill_orders(now, fresh)
             short_actions, long_actions = self.capture(now, fresh, short, weekly, helper)
+            self.record_chart(now, fresh, evidence, short_actions, long_actions, helper)
             self.score(now, fresh, outcomes)
             self.decide(now, fresh, short_actions, long_actions, helper)
             if not any(error.startswith("Torn Helper decision code:") for error in errors):
@@ -129,6 +140,22 @@ class Simulator:
                             (now, len(fresh), len(short_actions), len(helper),
                              len(long_actions), json.dumps(errors)))
             self.set("last_poll", now)
+
+    def record_chart(self, now, quotes, evidence, short, weekly, helper):
+        rows = []
+        for stock, (quote_at, price) in quotes.items():
+            detail = evidence[stock]
+            drop = detail.get("dip_drop")
+            dip = None
+            if (detail.get("dip_coverage") and detail.get("dip_below_mean")
+                    and isinstance(drop, (int, float)) and drop < 0):
+                dip = "recovering" if detail.get("dip_recovering") else "dip"
+            rows.append((stock, now, quote_at, str(price), helper.get(stock, {}).get("signal"),
+                         short.get(stock, (None, None))[0], weekly.get(stock), dip))
+        if rows:
+            self.db.executemany("insert into chart_ticks values (?,?,?,?,?,?,?,?)", rows)
+            self.db.execute("insert or ignore into chart_days values (?)",
+                            (utc(now).date().isoformat(),))
 
     def fill_orders(self, now, quotes):
         cash = Decimal(self.get("cash"))

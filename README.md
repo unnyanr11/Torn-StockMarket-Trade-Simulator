@@ -43,16 +43,24 @@ The first archive is due 24 hours after the ledger is created. The worker then w
 
 Short-term ML is scored against the first observed quote near its 1-hour target. Torn Helper's actionable card signals are scored on direction over one hour. Long-term ML is scored when the target week's completed close arrives. The archive reports matured outcomes independently of trade profitability and shows a no-change baseline for numeric forecasts. All timestamps in the CSVs are Unix seconds in UTC, and all money figures are virtual Torn dollars.
 
-To download reports in a browser on the host:
-
-```sh
-python -m http.server 8080 --bind 127.0.0.1 --directory var/reports
-```
-
-Open [http://127.0.0.1:8080](http://127.0.0.1:8080) and select a ZIP.
+Use the [simulator dashboard](#simulator-dashboard) to download reports by date.
 
 ## Tests
 
 ```sh
 python -m unittest discover -s tests -v
 ```
+
+## Simulator dashboard
+
+Start the worker as shown above, then run this in a second terminal against the same data directory:
+
+```sh
+python dashboard.py --data-dir var
+```
+
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080). Select a stock and a UTC trading date to see collected quotes, Buy/Sell signals, recovering dips, and paper fills. Point to or focus a marker for details. The newest fills appear first across all stocks. A buy shows its cost and its open or closed P/L when available. A sell shows realized P/L after the 0.1% sale fee.
+
+The page refreshes while the worker runs. Chart and trade CSVs are available on dates with matching data, and each 24-hour ZIP appears on the UTC date its window ends. Existing fills and reports appear immediately. The chart starts collecting full history with the first poll after this update.
+
+The dashboard listens on localhost and only reads the SQLite ledger. On a remote host, use an SSH port forward to view it on your computer.
