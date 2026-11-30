@@ -1,0 +1,121 @@
+name: Paper trading
+on:
+  schedule:
+    - cron: "2,17,32,47 * * * *"
+  workflow_dispatch:
+    inputs:
+      initialize:
+        description: Create a new ledger if no checkpoint exists
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: paper-trading-ledger
+  cancel-in-progress: false
+
+jobs:
+  simulate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: unnyanr11/Torn-Helper
+          ref: main
+          token: ${{ secrets.TORN_HELPER_READ_TOKEN }}
+          path: upstream-helper
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - run: python -m pip install -r requirements.txt
+      - name: Restore virtual trading ledger
+        id: restore
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEDGER_PASSPHRASE: ${{ secrets.TORN_SIM_ARTIFACT_PASSPHRASE }}
+          INITIALIZE: ${{ inputs.initialize }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$LEDGER_PASSPHRASE" ]]; then
+            echo "::error::Set TORN_SIM_ARTIFACT_PASSPHRASE in Actions secrets."
+            exit 1
+          fi
+          mkdir -p var
+          artifact_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=torn-paper-ledger&per_page=100" \
+            --jq '.artifacts[] | select(.expired == false) | [.created_at, .id] | @tsv' \
+            | sort -r | sed -n '1p' | cut -f2)
+          if [[ -n "$artifact_id" ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$RUNNER_TEMP/torn-checkpoint.zip"
+            unzip -p "$RUNNER_TEMP/torn-checkpoint.zip" ledger.sqlite3.gpg > "$RUNNER_TEMP/ledger.sqlite3.gpg"
+            gpg --batch --pinentry-mode loopback --passphrase-fd 3 \
+              --output var/simulator.sqlite3 --decrypt "$RUNNER_TEMP/ledger.sqlite3.gpg" 3<<< "$LEDGER_PASSPHRASE"
+          elif [[ "$INITIALIZE" != "true" ]]; then
+            echo "::error::No saved ledger. Start Paper trading manually with initialize checked to create one."
+            exit 1
+          fi
+      - name: Simulate using virtual Torn dollars
+        id: worker
+        env:
+          STOCK_ML_PROJECTS_JSON: ${{ secrets.STOCK_ML_PROJECTS_JSON }}
+          LONG_TERM_DATABASE_URL: ${{ secrets.LONG_TERM_DATABASE_URL }}
+          TORN_HELPER_DIR: ${{ github.workspace }}/upstream-helper
+        run: python simulator.py --run-seconds 660
+      - name: Encrypt ledger and new reports
+        id: checkpoint
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' && steps.worker.outcome != 'skipped' }}
+        env:
+          LEDGER_PASSPHRASE: ${{ secrets.TORN_SIM_ARTIFACT_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          if [[ ! -s var/simulator.sqlite3 ]]; then
+            echo "::error::No simulator ledger was written."
+            exit 1
+          fi
+          mkdir -p var/exports
+          python - <<'PY'
+          import sqlite3
+          with sqlite3.connect("var/simulator.sqlite3") as source:
+              with sqlite3.connect("var/exports/checkpoint.sqlite3") as destination:
+                  source.backup(destination)
+                  if destination.execute("pragma quick_check").fetchone() != ("ok",):
+                      raise SystemExit("Ledger integrity check failed.")
+          PY
+          encrypt() {
+            gpg --batch --pinentry-mode loopback --passphrase-fd 3 --cipher-algo AES256 \
+              --output "$2" --symmetric "$1" 3<<< "$LEDGER_PASSPHRASE"
+          }
+          encrypt var/exports/checkpoint.sqlite3 var/exports/ledger.sqlite3.gpg
+          shopt -s nullglob
+          for report in var/reports/*.zip; do
+            encrypt "$report" "var/exports/${report##*/}.gpg"
+          done
+      - name: Upload new daily reports
+        if: ${{ !cancelled() && steps.checkpoint.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: torn-paper-reports
+          path: var/exports/torn-*.zip.gpg
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true
+      - name: Save ledger for the next run
+        if: ${{ !cancelled() && steps.checkpoint.outcome == 'success' && steps.worker.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: torn-paper-ledger
+          path: var/exports/ledger.sqlite3.gpg
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true

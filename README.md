@@ -72,3 +72,18 @@ The dashboard listens on localhost and only reads the SQLite ledger. On a remote
 Import this repository with the root directory set to the repository root. Vercel detects the WSGI application in `app.py`. Add `STOCK_ML_PROJECTS_JSON` in the Vercel project’s server-side environment variables and deploy the updated branch to load the Supabase charts. GitHub Actions secrets are separate from these settings.
 
 Vercel serves the price chart and chart CSV. Run automated paper trading on a separate worker with persistent storage. This Vercel entry point has no connection to the worker’s local SQLite file, so use the worker-hosted dashboard for its trade log and 24-hour reports.
+
+## Run paper trading on GitHub Actions
+
+Add these repository secrets under **Settings → Secrets and variables → Actions**:
+
+| Secret | Value |
+| --- | --- |
+| `STOCK_ML_PROJECTS_JSON` | Read-only Session Pooler connections for all 18 short-term stock shards. |
+| `LONG_TERM_DATABASE_URL` | Read-only Session Pooler connection for the weekly model. |
+| `TORN_HELPER_READ_TOKEN` | Fine-grained GitHub token with Contents read access to the private `unnyanr11/Torn-Helper` repository. |
+| `TORN_SIM_ARTIFACT_PASSPHRASE` | A strong passphrase you retain to decrypt the reports and checkpoint. |
+
+Open **Actions → Paper trading → Run workflow** on `main` and check **Initialize** for the first run. The workflow polls every minute during an 11-minute window and is scheduled to start every 15 minutes. GitHub can delay runs, so expect gaps between windows. Each successful run saves the encrypted ledger for the next run. The workflow stops if the ledger is missing and initialization was not explicitly enabled.
+
+When a 24-hour report is ready, open the workflow run and download **torn-paper-reports** from **Artifacts**. Extract the artifact, then decrypt the report locally with `gpg --output report.zip --decrypt torn-DATE.zip.gpg`. GitHub Actions and the Vercel dashboard have separate storage.

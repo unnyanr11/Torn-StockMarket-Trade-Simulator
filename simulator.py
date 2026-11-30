@@ -429,9 +429,9 @@ class Simulator:
                 archive.writestr(name + ".csv", content.getvalue())
         return buffer.getvalue()
 
-    def export(self, directory):
+    def export(self, directory, after=0):
         directory.mkdir(parents=True, exist_ok=True)
-        for ending, in self.db.execute("select ending from reports order by ending"):
+        for ending, in self.db.execute("select ending from reports where ending>? order by ending", (after,)):
             filename = directory / f"torn-{utc(ending):%Y%m%dT%H%M%SZ}.zip"
             if filename.exists():
                 continue
@@ -445,7 +445,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=Path("var"))
     parser.add_argument("--once", action="store_true", help="Poll once and exit.")
+    parser.add_argument("--run-seconds", type=int, help="Limit polling time and export only new reports.")
     args = parser.parse_args()
+    if args.run_seconds is not None and args.run_seconds < 1:
+        parser.error("--run-seconds must be positive.")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     try:
         feeds = LiveFeeds()
@@ -453,7 +456,12 @@ def main():
         parser.exit(2, f"Feed setup failed ({type(error).__name__}). See README.md.\n")
     args.data_dir.mkdir(parents=True, exist_ok=True)
     sim = Simulator(args.data_dir / "simulator.sqlite3", int(time.time()))
-    while True:
+    deadline = time.monotonic() + args.run_seconds if args.run_seconds is not None else float("inf")
+    report_after = 0
+    if args.run_seconds is not None:
+        report_after = sim.db.execute("select coalesce(max(ending),0) from reports").fetchone()[0]
+    while time.monotonic() < deadline:
+        next_poll = min(time.monotonic() + 60, deadline)
         started = int(time.time())
         snapshot = feeds.snapshot(started, json.loads(sim.get("plans")))
         try:
@@ -463,12 +471,12 @@ def main():
             outcomes = {}
         now = int(time.time())
         sim.poll(now, snapshot, outcomes)
-        sim.export(args.data_dir / "reports")
+        sim.export(args.data_dir / "reports", after=report_after)
         logging.info("Read %s quotes, %s short-term forecasts and %s weekly forecasts. %s",
                      len(snapshot[0]), len(snapshot[1]), len(snapshot[2]), " | ".join(snapshot[-1]))
         if args.once:
             break
-        time.sleep(max(0, started + 60 - time.time()))
+        time.sleep(max(0, next_poll - time.monotonic()))
 
 
 if __name__ == "__main__":
