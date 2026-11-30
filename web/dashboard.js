@@ -35,19 +35,30 @@ async function refresh() {
 }
 
 function render() {
-  const { stock, cash, dates, day, reports, ticks, trades, last_poll: poll } = snapshot;
+  const { stock, cash, dates, day, reports, ticks, trades, history, history_error: historyError, last_poll: poll } = snapshot;
   const today = new Date().toISOString().slice(0, 10);
   const follow = ['', day && dates.length ? `Latest · ${day}` : 'Latest available'];
-  options(stockSelect, snapshot.symbols.map((name, index) => [index + 1, name]), stock);
+  if (!stockSelect.options.length) {
+    for (let index = 0; index < snapshot.symbols.length; index += 2) {
+      const group = document.createElement('optgroup');
+      group.label = 'DB' + (index / 2 + 1);
+      for (const [offset, name] of snapshot.symbols.slice(index, index + 2).entries()) {
+        group.append(new Option(name, index + offset + 1));
+      }
+      stockSelect.append(group);
+    }
+  }
+  stockSelect.value = String(stock);
   options(dateSelect, [follow, ...dates.map(date => [date, date])], selectedDate);
   dateSelect.disabled = dates.length === 0;
   byId('balance').textContent = money.format(cash);
   byId('status').textContent = poll
     ? `Paper trading · Last check ${new Date(poll.at * 1000).toISOString().slice(0, 10)} ${quoteTime(poll.at)} UTC${poll.errors === '[]' ? '' : ' · Some feeds unavailable'}`
     : 'Paper trading · Waiting for the simulator worker';
+  if (historyError) byId('status').textContent += ' · Stock history temporarily unavailable';
   const chartCsv = byId('chart-csv');
-  chartCsv.hidden = ticks.length === 0;
-  if (ticks.length) chartCsv.href = '/download/chart?' + new URLSearchParams({ date: day, stock });
+  chartCsv.hidden = ticks.length === 0 && history.length === 0;
+  if (!chartCsv.hidden) chartCsv.href = '/download/chart?' + new URLSearchParams({ date: day, stock });
   const csv = byId('csv');
   csv.hidden = trades.length === 0;
   if (trades.length) csv.href = '/download/trades?' + new URLSearchParams({ date: day });
@@ -146,7 +157,8 @@ function drawChart() {
   if (!snapshot) return;
   const { ticks, stock, trades } = snapshot;
   const fills = trades.filter(trade => trade.stock === stock);
-  const pricePoints = new Map(ticks.map(tick => [tick.quote_at, Number(tick.price)]));
+  const pricePoints = new Map(snapshot.history.map(point => [point.quote_at, Number(point.price)]));
+  for (const tick of ticks) pricePoints.set(tick.quote_at, Number(tick.price));
   for (const fill of fills) pricePoints.set(fill.quote_at, Number(fill.price));
   const points = [...pricePoints.entries()].sort((a, b) => a[0] - b[0]);
   chart.replaceChildren();

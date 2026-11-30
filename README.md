@@ -61,6 +61,8 @@ python dashboard.py --data-dir var
 
 Open [http://127.0.0.1:8080](http://127.0.0.1:8080). Select a stock and a UTC trading date to see collected quotes, Buy/Sell signals, recovering dips, and paper fills. Point to or focus a marker for details. The newest fills appear first across all stocks. A buy shows its cost and its open or closed P/L when available. A sell shows realized P/L after the 0.1% sale fee.
 
-The page refreshes while the worker runs. Chart and trade CSVs are available on dates with matching data, and each 24-hour ZIP appears on the UTC date its window ends. Existing fills and reports appear immediately. The chart starts collecting full history with the first poll after this update.
+The page refreshes while the worker runs. Chart and trade CSVs are available on dates with matching data, and each 24-hour ZIP appears on the UTC date its window ends. Existing fills and reports appear immediately.
+
+To show stored prices, pass the same `STOCK_ML_PROJECTS_JSON` to the dashboard process. The stock picker groups symbols by database. DB1–DB9 are keys `"1"`–`"9"` and cover stock IDs 1–18 under the current two-stocks-per-database layout. The dashboard also supports keys `"10"`–`"18"` when configured. It lists dates with recorded quotes from the last 180 UTC dates, reads prices from `stock_engine.prices`, and overlays saved signals and fills. Chart CSVs include these stored prices. For the chart alone, you can provide only keys 1–9 and use a read-only role with SELECT on `stock_engine.prices`. The trading worker still needs all 18 connections and the other settings described above.
 
 The dashboard listens on localhost and only reads the SQLite ledger. On a remote host, use an SSH port forward to view it on your computer.

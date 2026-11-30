@@ -3,15 +3,17 @@ import argparse
 import csv
 import io
 import json
+import logging
 import re
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from feeds import StockHistory, stock_shards
 from simulator import DAY, SELL_FEE, START_CASH, utc
 
 SYMBOLS = (
@@ -63,6 +65,8 @@ def trade_rows(db, start, end):
 
 
 def chart_rows(db, stock, start, end):
+    if db is None:
+        return []
     ticks = rows(db, """
         select at,quote_at,price,helper,short_ml,long_ml,dip from chart_ticks
         where stock=? and at>=? and at<? order by at
@@ -75,24 +79,55 @@ def chart_rows(db, stock, start, end):
     return ticks
 
 
-def dashboard_data(db, stock, selected=None):
-    reports = rows(db, "select ending from reports order by ending desc")
-    new_tables = db.execute("select 1 from sqlite_master where name='chart_days'").fetchone()
-    dates = rows(db, "select distinct date(at,'unixepoch') as day from fills")
-    dates += rows(db, "select distinct date(at,'unixepoch') as day from marks")
-    if new_tables:
-        dates += rows(db, "select day from chart_days")
-    market_days = {row["day"] for row in dates}
+def history_rows(history, stock, start, end):
+    if history is None or not history.configured(stock):
+        return [], False
+    try:
+        return history.prices(stock, start, end), False
+    except Exception as error:
+        logging.warning("Chart prices for DB%s: %s", (stock + 1) // 2, type(error).__name__)
+        return [], True
+
+
+def chart_download(history, db, stock, start, end):
+    points, failed = history_rows(history, stock, start, end)
+    ticks = chart_rows(db, stock, start, end)
+    sampled = {tick["quote_at"] for tick in ticks}
+    combined = [{"at": None, **point, "helper": None, "short_ml": None,
+                 "long_ml": None, "dip": None, "source": "stock history"}
+                for point in points if point["quote_at"] not in sampled]
+    combined.extend({**tick, "source": "simulator"} for tick in ticks)
+    return sorted(combined, key=lambda row: (row["quote_at"], row["at"] or 0)), failed
+
+
+def dashboard_data(db, stock, selected=None, history=None):
+    reports = rows(db, "select ending from reports order by ending desc") if db else []
+    market_days = set()
+    if db:
+        dates = rows(db, "select distinct date(at,'unixepoch') as day from fills")
+        dates += rows(db, "select distinct date(at,'unixepoch') as day from marks")
+        if db.execute("select 1 from sqlite_master where name='chart_days'").fetchone():
+            dates += rows(db, "select day from chart_days")
+        market_days.update(row["day"] for row in dates)
+    dates_failed = False
+    if history is not None and history.configured(stock):
+        try:
+            market_days.update(history.days(stock))
+        except Exception as error:
+            logging.warning("Chart dates for DB%s: %s", (stock + 1) // 2, type(error).__name__)
+            dates_failed = True
     days = sorted(market_days |
                   {utc(row["ending"]).date().isoformat() for row in reports}, reverse=True)
     latest = max(market_days) if market_days else (days[0] if days else datetime.now(timezone.utc).date().isoformat())
     day = selected or latest
     start, end = bounds(day)
-    trades = trade_rows(db, start, end)
+    trades = trade_rows(db, start, end) if db else []
     ticks = chart_rows(db, stock, start, end)
-    cash = db.execute("select cash from fills where at<? order by id desc limit 1", (end,)).fetchone()
-    last_poll = db.execute("select at,quotes,errors from polls order by at desc limit 1").fetchone()
+    prices, prices_failed = history_rows(history, stock, start, end)
+    cash = db.execute("select cash from fills where at<? order by id desc limit 1", (end,)).fetchone() if db else None
+    last_poll = db.execute("select at,quotes,errors from polls order by at desc limit 1").fetchone() if db else None
     return dict(day=day, dates=days, stock=stock, symbols=SYMBOLS, ticks=ticks, trades=trades,
+                history=prices, history_error=dates_failed or prices_failed,
                 cash=cash["cash"] if cash else str(START_CASH),
                 reports=[row["ending"] for row in reports if start <= row["ending"] < end],
                 last_poll=dict(last_poll) if last_poll else None)
@@ -133,42 +168,41 @@ class Dashboard(BaseHTTPRequestHandler):
                 raise ValueError("Invalid stock ID.")
         except ValueError:
             return self.send_json({"error": "Invalid trading date or stock."}, 400)
-        if not self.server.database.is_file():
-            if url.path == "/api/dashboard":
-                return self.send_json(dict(day=day, dates=[], stock=stock, symbols=SYMBOLS,
-                                           ticks=[], trades=[], cash=str(START_CASH),
-                                           reports=[], last_poll=None))
-            return self.send_error(404)
-
+        history = getattr(self.server, "history", None)
+        database = self.server.database
         try:
-            with closing(sqlite3.connect(self.server.database.as_uri() + "?mode=ro", uri=True)) as db:
-                db.row_factory = sqlite3.Row
-                with db:
+            ledger = closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) \
+                if database.is_file() else nullcontext(None)
+            with ledger as db:
+                if db is not None:
+                    db.row_factory = sqlite3.Row
                     db.execute("begin")
-                    if url.path == "/api/dashboard":
-                        return self.send_json(dashboard_data(db, stock, day))
-                    if url.path in ("/download/trades", "/download/chart"):
-                        if day is None:
-                            return self.send_error(400, "Choose a trading date.")
-                        if url.path == "/download/trades":
-                            data = trade_rows(db, *bounds(day))
-                            filename = f"torn-trades-{day}.csv"
-                        else:
-                            data = chart_rows(db, stock, *bounds(day))
-                            filename = f"torn-chart-{SYMBOLS[stock - 1]}-{day}.csv"
-                        if not data:
-                            return self.send_error(404, "No data for this date.")
-                        output = io.StringIO()
-                        writer = csv.DictWriter(output, list(data[0]))
-                        writer.writeheader()
-                        writer.writerows(data)
-                        return self.send_payload(output.getvalue().encode(), "text/csv; charset=utf-8", filename)
-                    ending = int(url.path.rsplit("/", 1)[-1])
-                    report = db.execute("select archive from reports where ending=?", (ending,)).fetchone()
-                    if report is None:
-                        return self.send_error(404, "No report for this window.")
-                    return self.send_payload(report["archive"], "application/zip",
-                                             f"torn-{utc(ending):%Y%m%dT%H%M%SZ}.zip")
+                if url.path == "/api/dashboard":
+                    return self.send_json(dashboard_data(db, stock, day, history))
+                if url.path in ("/download/trades", "/download/chart"):
+                    if day is None:
+                        return self.send_error(400, "Choose a trading date.")
+                    if url.path == "/download/trades":
+                        data = trade_rows(db, *bounds(day)) if db else []
+                        filename = f"torn-trades-{day}.csv"
+                    else:
+                        data, failed = chart_download(history, db, stock, *bounds(day))
+                        if failed and not data:
+                            return self.send_error(503, "Stock history is temporarily unavailable.")
+                        filename = f"torn-chart-{SYMBOLS[stock - 1]}-{day}.csv"
+                    if not data:
+                        return self.send_error(404, "No data for this date.")
+                    output = io.StringIO()
+                    writer = csv.DictWriter(output, list(data[0]))
+                    writer.writeheader()
+                    writer.writerows(data)
+                    return self.send_payload(output.getvalue().encode(), "text/csv; charset=utf-8", filename)
+                ending = int(url.path.rsplit("/", 1)[-1])
+                report = db.execute("select archive from reports where ending=?", (ending,)).fetchone() if db else None
+                if report is None:
+                    return self.send_error(404, "No report for this window.")
+                return self.send_payload(report["archive"], "application/zip",
+                                         f"torn-{utc(ending):%Y%m%dT%H%M%SZ}.zip")
         except sqlite3.OperationalError:
             self.send_json({"error": "The simulator ledger is temporarily unavailable."}, 503)
 
@@ -178,7 +212,12 @@ def main():
     parser.add_argument("--data-dir", type=Path, default=Path("var"))
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args()
+    try:
+        history = StockHistory(stock_shards())
+    except ValueError:
+        parser.error("STOCK_ML_PROJECTS_JSON must contain valid shard connections.")
     with ThreadingHTTPServer(("127.0.0.1", args.port), Dashboard) as server:
+        server.history = history
         server.database = args.data_dir.resolve() / "simulator.sqlite3"
         print(f"Torn simulator dashboard at http://127.0.0.1:{server.server_port}", flush=True)
         try:

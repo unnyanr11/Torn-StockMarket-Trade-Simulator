@@ -6,16 +6,54 @@ import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import urlopen
 from zipfile import ZipFile
 
 from dashboard import Dashboard
+from feeds import StockHistory
 from simulator import DAY, Simulator, utc
 from test_simulator import START, forecast, quote
 
 
 class DashboardTest(unittest.TestCase):
+    def test_db1_through_db9_chart_history_without_worker(self):
+        trade_date = utc(START).date().isoformat()
+        shards = {key: f"db{key}" for key in range(1, 10)}
+
+        def market_query(dsn, sql, params):
+            stock = params[-1] if "generate_series" in sql else params[0]
+            self.assertEqual(dsn, f"db{(stock + 1) // 2}")
+            if "generate_series" in sql:
+                return [{"day": utc(START).date()}]
+            return [{"observed_at": utc(START), "price": "101.25"}]
+
+        with tempfile.TemporaryDirectory() as directory, patch("feeds.query", side_effect=market_query):
+            with ThreadingHTTPServer(("127.0.0.1", 0), Dashboard) as server:
+                server.database = Path(directory) / "absent.sqlite3"
+                server.history = StockHistory(shards)
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    base = f"http://127.0.0.1:{server.server_port}"
+                    for stock in (1, 3, 5, 7, 9, 11, 13, 15, 18):
+                        with urlopen(f"{base}/api/dashboard?stock={stock}") as response:
+                            board = json.load(response)
+                        self.assertEqual(board["dates"], [trade_date])
+                        self.assertEqual(board["history"], [{"quote_at": START, "price": "101.25"}])
+                        self.assertEqual(board["ticks"], [])
+                        self.assertEqual(board["trades"], [])
+                    with urlopen(f"{base}/download/chart?stock=18&date={trade_date}") as response:
+                        downloaded = next(csv.DictReader(io.StringIO(response.read().decode())))
+                    self.assertEqual(downloaded["price"], "101.25")
+                    self.assertEqual(downloaded["source"], "stock history")
+                    with urlopen(f"{base}/api/dashboard?stock=19") as response:
+                        self.assertEqual(json.load(response)["history"], [])
+                finally:
+                    server.shutdown()
+                    thread.join()
+
     def test_paper_fills_chart_and_date_downloads(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "simulator.sqlite3"

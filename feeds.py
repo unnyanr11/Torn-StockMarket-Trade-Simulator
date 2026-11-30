@@ -4,7 +4,9 @@ import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, time, timezone
+from functools import lru_cache
 from pathlib import Path
+from time import time as now_seconds
 
 ANALYSIS = 10080  # Seven-day lookback, one-hour forecast.
 HORIZON = 60
@@ -40,27 +42,76 @@ def utc(timestamp):
     return datetime.fromtimestamp(timestamp, timezone.utc)
 
 
-class LiveFeeds:
-    def __init__(self):
-        import psycopg
-        from psycopg.rows import dict_row
+def stock_shards():
+    config = json.loads(os.environ.get("STOCK_ML_PROJECTS_JSON", "{}"))
+    if not isinstance(config, dict):
+        raise ValueError("Expected a JSON map of stock shard connections.")
+    shards = {int(key): value for key, value in config.items()}
+    if any(not 1 <= key <= 18 or not isinstance(value, str) or not value.strip()
+           for key, value in shards.items()):
+        raise ValueError("Invalid stock shard connection.")
+    return shards
 
-        self.connect = psycopg.connect
-        self.row_factory = dict_row
-        self.shards = {int(key): value for key, value in
-                       json.loads(os.environ["STOCK_ML_PROJECTS_JSON"]).items()}
-        if set(self.shards) != set(range(1, 19)) or not all(self.shards.values()):
+
+def query(dsn, statement, params):
+    import psycopg
+    from psycopg.rows import dict_row
+
+    with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=5) as conn:
+        conn.read_only = True
+        conn.execute("set local statement_timeout = '7s'")
+        return conn.execute(statement, params).fetchall()
+
+
+class StockHistory:
+    """Serve recorded market prices even when the simulator worker is offline."""
+    def __init__(self, shards):
+        self.shards = shards
+
+    def configured(self, stock):
+        return (stock + 1) // 2 in self.shards
+
+    def days(self, stock):
+        return self._days(stock, int(now_seconds()) // 300)
+
+    @lru_cache(maxsize=70)
+    def _days(self, stock, refresh_bucket):
+        today = utc(refresh_bucket * 300).replace(hour=0, minute=0, second=0, microsecond=0)
+        result = query(self.shards[(stock + 1) // 2], """
+            select (day at time zone 'UTC')::date as day
+            from generate_series(%s - interval '179 days', %s, interval '24 hours') as days(day)
+            where exists (
+                select 1 from stock_engine.prices p
+                where p.stock_id=%s and p.observed_at>=day
+                  and p.observed_at<day+interval '24 hours' and p.price>0
+            )
+            order by day desc
+        """, (today, today, stock))
+        return tuple(row["day"].isoformat() for row in result)
+
+    def prices(self, stock, start, end):
+        result = query(self.shards[(stock + 1) // 2], """
+            select observed_at, price::text as price
+            from stock_engine.prices
+            where stock_id=%s and observed_at >= %s and observed_at < %s
+              and observed_at <= now() and price>0
+            order by observed_at
+        """, (stock, utc(start), utc(end)))
+        return [{"quote_at": int(row["observed_at"].timestamp()), "price": row["price"]}
+                for row in result]
+
+
+class LiveFeeds:
+    query = staticmethod(query)
+
+    def __init__(self):
+        self.shards = stock_shards()
+        if set(self.shards) != set(range(1, 19)):
             raise ValueError("Configure the 18 stock shard connections.")
         self.long_dsn = os.environ["LONG_TERM_DATABASE_URL"]
         self.helper_path = Path(os.environ["TORN_HELPER_DIR"]).resolve()
         if not (self.helper_path / "src/lib/stock-target-signal.ts").is_file():
             raise ValueError("TORN_HELPER_DIR must point to a Torn Helper checkout.")
-
-    def query(self, dsn, statement, params):
-        with self.connect(dsn, row_factory=self.row_factory, connect_timeout=5) as conn:
-            conn.read_only = True
-            conn.execute("set local statement_timeout = '7s'")
-            return conn.execute(statement, params).fetchall()
 
     def shard(self, project, now):
         ids = [stock for stock in (project * 2 - 1, project * 2) if stock <= 35]
