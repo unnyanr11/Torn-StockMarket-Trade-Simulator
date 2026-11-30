@@ -1,7 +1,5 @@
 name: Paper trading
 on:
-  schedule:
-    - cron: "2,17,32,47 * * * *"
   workflow_dispatch:
     inputs:
       initialize:
@@ -119,3 +117,16 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           overwrite: true
+
+  requeue:
+    needs: simulate
+    if: ${{ success() && vars.PAPER_TRADING_PAUSED != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Queue the next paper-trading run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run paper-trading.yml --repo "$GITHUB_REPOSITORY" --ref main -f initialize=false
