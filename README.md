@@ -1,0 +1,58 @@
+# Torn Stock Market Trade Simulator
+
+An automated paper-trading worker for the Torn game. It starts with $10 million in virtual cash, caps total open purchase cost at $10 million, and deducts a 0.1% fee when selling. It reads market data and forecasts from existing sources and writes its own orders, fills, forecasts, and reports to SQLite.
+
+## Signals and execution
+
+| Source | Input | How it is used |
+| --- | --- | --- |
+| Torn Helper | The checkout's stock-card target function, shared quote and dip evidence, and the saved short-term forecast | Buy on a recovering dip that meets the card's entry target. Sell when the card reaches its exit target. |
+| Torn Helper ML | Published 7-day lookback, 1-hour forecast from the stock-data shards | A fresh, approved Buy can enter on its own. A Sell can close a holding and blocks new entries. |
+| Long Term Torn Helper ML | Published, validated 7-day forecast using a 365-day lookback | A Buy ranks an eligible short-term entry above unconfirmed entries. A Sell blocks or closes a position. Weekly signals alone never open a short-term trade. |
+
+The two short-term signals share prediction inputs. Their agreement does not count as two independent forecasts. The Torn Helper board can also use browser-computed forecasts and a signed-in player's live quotes. This worker runs its same target function using published forecasts and the shared price feed.
+
+The worker polls every minute. It ranks entries by weekly confirmation and the expected gain after the fee. It requires at least 0.05% estimated net upside and allocates up to $2 million per stock, subject to available cash and the overall limit. Orders fill at the first fresh quote the simulator sees after recording the order. Buy orders also have a price limit. Positions exit on a Sell, a profit target, a 0.35% stop, or a one-hour holding limit, as soon as a fresh quote permits execution. Open positions and cash persist across restarts. Fills assume whole shares, no additional slippage and sufficient market liquidity.
+
+## Run
+
+Use Python 3.12 and Node 24. Provide a trusted local checkout of the private Torn Helper repository. The simulator imports its target function at runtime.
+
+```sh
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+export TORN_HELPER_DIR=/path/to/Torn-Helper
+# Load the database connection strings from your host's secret manager.
+python simulator.py --data-dir var
+```
+
+Set these environment variables through your host or secret manager:
+
+| Variable | Value |
+| --- | --- |
+| `STOCK_ML_PROJECTS_JSON` | JSON object with keys 1–18 and PostgreSQL connection strings. Use read-only roles with access to `stock_engine.stocks`, `stock_engine.prices` and `stock_engine.ml_v2_latest`. |
+| `LONG_TERM_DATABASE_URL` | PostgreSQL connection string for a read-only role with access to `long_term.forecasts` and `long_term.weekly_prices`. |
+| `TORN_HELPER_DIR` | Absolute path to your authorized Torn Helper checkout. |
+
+No Torn API key is needed. Run with `--once` for a single poll. For continuous collection and reports, run one worker on an always-on host with a persistent data directory. Missing or stale feeds stay unavailable on that poll. The report's feed log shows which reads failed.
+
+## Download the daily report
+
+The first archive is due 24 hours after the ledger is created. The worker then writes one ZIP per 24-hour window to `var/reports`. The archive contains a net performance summary, cash and open holdings, fills and fees, forecast outcomes, and feed health. Performance includes sale fees in both realized returns and estimated liquidation value. The report records stale marks and polling gaps. After a restart, missed windows are exported using only the saved ledger and quotes.
+
+Short-term ML is scored against the first observed quote near its 1-hour target. Torn Helper's actionable card signals are scored on direction over one hour. Long-term ML is scored when the target week's completed close arrives. The archive reports matured outcomes independently of trade profitability and shows a no-change baseline for numeric forecasts. All timestamps in the CSVs are Unix seconds in UTC, and all money figures are virtual Torn dollars.
+
+To download reports in a browser on the host:
+
+```sh
+python -m http.server 8080 --bind 127.0.0.1 --directory var/reports
+```
+
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080) and select a ZIP.
+
+## Tests
+
+```sh
+python -m unittest discover -s tests -v
+```
