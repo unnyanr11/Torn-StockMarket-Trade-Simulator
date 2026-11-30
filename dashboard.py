@@ -9,6 +9,7 @@ import sqlite3
 from contextlib import closing, nullcontext
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -133,78 +134,93 @@ def dashboard_data(db, stock, selected=None, history=None):
                 last_poll=dict(last_poll) if last_poll else None)
 
 
+def response(data, content_type, filename=None, status=200):
+    headers = [
+        ("Content-Type", content_type),
+        ("Content-Length", str(len(data))),
+        ("Cache-Control", "no-store"),
+        ("X-Content-Type-Options", "nosniff"),
+        ("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'"),
+    ]
+    if filename:
+        headers.append(("Content-Disposition", f'attachment; filename="{filename}"'))
+    return status, headers, data
+
+
+def json_response(payload, status=200):
+    return response(json.dumps(payload).encode(), "application/json", status=status)
+
+
+def error_response(status, message=None):
+    return json_response({"error": message or HTTPStatus(status).phrase}, status)
+
+
+def dashboard_response(target, database=None, history=None):
+    url = urlsplit(target)
+    if url.path in STATIC:
+        name, mime = STATIC[url.path]
+        return response((WEB / name).read_bytes(), mime + "; charset=utf-8")
+
+    if url.path not in ("/api/dashboard", "/download/trades", "/download/chart") and not re.fullmatch(
+            r"/download/report/[0-9]{1,12}", url.path):
+        return error_response(404)
+    params = parse_qs(url.query)
+    day = params.get("date", [None])[0]
+    try:
+        if day is not None:
+            bounds(day)
+        stock = int(params.get("stock", ["1"])[0])
+        if not 1 <= stock <= len(SYMBOLS):
+            raise ValueError("Invalid stock ID.")
+    except ValueError:
+        return json_response({"error": "Invalid trading date or stock."}, 400)
+    try:
+        ledger = closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) \
+            if database is not None and database.is_file() else nullcontext(None)
+        with ledger as db:
+            if db is not None:
+                db.row_factory = sqlite3.Row
+                db.execute("begin")
+            if url.path == "/api/dashboard":
+                return json_response(dashboard_data(db, stock, day, history))
+            if url.path in ("/download/trades", "/download/chart"):
+                if day is None:
+                    return error_response(400, "Choose a trading date.")
+                if url.path == "/download/trades":
+                    data = trade_rows(db, *bounds(day)) if db else []
+                    filename = f"torn-trades-{day}.csv"
+                else:
+                    data, failed = chart_download(history, db, stock, *bounds(day))
+                    if failed and not data:
+                        return error_response(503, "Stock history is temporarily unavailable.")
+                    filename = f"torn-chart-{SYMBOLS[stock - 1]}-{day}.csv"
+                if not data:
+                    return error_response(404, "No data for this date.")
+                output = io.StringIO()
+                writer = csv.DictWriter(output, list(data[0]))
+                writer.writeheader()
+                writer.writerows(data)
+                return response(output.getvalue().encode(), "text/csv; charset=utf-8", filename)
+            ending = int(url.path.rsplit("/", 1)[-1])
+            report = db.execute("select archive from reports where ending=?", (ending,)).fetchone() if db else None
+            if report is None:
+                return error_response(404, "No report for this window.")
+            return response(report["archive"], "application/zip",
+                                     f"torn-{utc(ending):%Y%m%dT%H%M%SZ}.zip")
+    except sqlite3.OperationalError:
+        return json_response({"error": "The simulator ledger is temporarily unavailable."}, 503)
+
+
 class Dashboard(BaseHTTPRequestHandler):
-    def send_payload(self, data, content_type, filename=None, status=200):
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'")
-        if filename:
-            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
-        self.end_headers()
-        self.wfile.write(data)
-
-    def send_json(self, payload, status=200):
-        self.send_payload(json.dumps(payload).encode(), "application/json", status=status)
-
     def do_GET(self):
-        url = urlsplit(self.path)
-        if url.path in STATIC:
-            name, mime = STATIC[url.path]
-            return self.send_payload((WEB / name).read_bytes(), mime + "; charset=utf-8")
-
-        if url.path not in ("/api/dashboard", "/download/trades", "/download/chart") and not re.fullmatch(
-                r"/download/report/[0-9]{1,12}", url.path):
-            return self.send_error(404)
-        params = parse_qs(url.query)
-        day = params.get("date", [None])[0]
-        try:
-            if day is not None:
-                bounds(day)
-            stock = int(params.get("stock", ["1"])[0])
-            if not 1 <= stock <= len(SYMBOLS):
-                raise ValueError("Invalid stock ID.")
-        except ValueError:
-            return self.send_json({"error": "Invalid trading date or stock."}, 400)
-        history = getattr(self.server, "history", None)
-        database = self.server.database
-        try:
-            ledger = closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) \
-                if database.is_file() else nullcontext(None)
-            with ledger as db:
-                if db is not None:
-                    db.row_factory = sqlite3.Row
-                    db.execute("begin")
-                if url.path == "/api/dashboard":
-                    return self.send_json(dashboard_data(db, stock, day, history))
-                if url.path in ("/download/trades", "/download/chart"):
-                    if day is None:
-                        return self.send_error(400, "Choose a trading date.")
-                    if url.path == "/download/trades":
-                        data = trade_rows(db, *bounds(day)) if db else []
-                        filename = f"torn-trades-{day}.csv"
-                    else:
-                        data, failed = chart_download(history, db, stock, *bounds(day))
-                        if failed and not data:
-                            return self.send_error(503, "Stock history is temporarily unavailable.")
-                        filename = f"torn-chart-{SYMBOLS[stock - 1]}-{day}.csv"
-                    if not data:
-                        return self.send_error(404, "No data for this date.")
-                    output = io.StringIO()
-                    writer = csv.DictWriter(output, list(data[0]))
-                    writer.writeheader()
-                    writer.writerows(data)
-                    return self.send_payload(output.getvalue().encode(), "text/csv; charset=utf-8", filename)
-                ending = int(url.path.rsplit("/", 1)[-1])
-                report = db.execute("select archive from reports where ending=?", (ending,)).fetchone() if db else None
-                if report is None:
-                    return self.send_error(404, "No report for this window.")
-                return self.send_payload(report["archive"], "application/zip",
-                                         f"torn-{utc(ending):%Y%m%dT%H%M%SZ}.zip")
-        except sqlite3.OperationalError:
-            self.send_json({"error": "The simulator ledger is temporarily unavailable."}, 503)
+        status, headers, body = dashboard_response(
+            self.path, self.server.database, getattr(self.server, "history", None),
+        )
+        self.send_response(status)
+        for name, value in headers:
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
 
 
 def main():

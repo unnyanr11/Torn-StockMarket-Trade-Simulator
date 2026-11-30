@@ -66,3 +66,9 @@ The page refreshes while the worker runs. Chart and trade CSVs are available on 
 To show stored prices, pass the same `STOCK_ML_PROJECTS_JSON` to the dashboard process. The stock picker groups symbols by database. DB1–DB9 are keys `"1"`–`"9"` and cover stock IDs 1–18 under the current two-stocks-per-database layout. The dashboard also supports keys `"10"`–`"18"` when configured. It lists dates with recorded quotes from the last 180 UTC dates, reads prices from `stock_engine.prices`, and overlays saved signals and fills. Chart CSVs include these stored prices. For the chart alone, you can provide only keys 1–9 and use a read-only role with SELECT on `stock_engine.prices`. The trading worker still needs all 18 connections and the other settings described above.
 
 The dashboard listens on localhost and only reads the SQLite ledger. On a remote host, use an SSH port forward to view it on your computer.
+
+## Deploy the dashboard on Vercel
+
+Import this repository with the root directory set to the repository root. Vercel detects the WSGI application in `app.py`. Add `STOCK_ML_PROJECTS_JSON` in the Vercel project’s server-side environment variables and deploy the updated branch to load the Supabase charts. GitHub Actions secrets are separate from these settings.
+
+Vercel serves the price chart and chart CSV. Run automated paper trading on a separate worker with persistent storage. This Vercel entry point has no connection to the worker’s local SQLite file, so use the worker-hosted dashboard for its trade log and 24-hour reports.
